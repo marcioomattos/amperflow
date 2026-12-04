@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +20,7 @@ import android.os.Looper
 import android.os.StatFs
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -84,6 +87,12 @@ class MainActivity : Activity() {
     private lateinit var vStoTotal: TextView
     private lateinit var vStoUsed: TextView
     private lateinit var vStoFree: TextView
+
+    // Dispositivo e rede
+    private lateinit var vDevModel: TextView
+    private lateinit var vDevAndroid: TextView
+    private lateinit var vDevConn: TextView
+    private lateinit var vDevOperator: TextView
 
     // 0 = auto, 1 = valor em µA, 2 = valor em mA
     private var unitMode = 0
@@ -160,6 +169,12 @@ class MainActivity : Activity() {
         vStoTotal = row(armazenamento, "Total")
         vStoUsed = row(armazenamento, "Usado")
         vStoFree = row(armazenamento, "Livre")
+
+        val dispositivo = card("Dispositivo e rede")
+        vDevModel = row(dispositivo, "Aparelho")
+        vDevAndroid = row(dispositivo, "Android")
+        vDevConn = row(dispositivo, "Conexão")
+        vDevOperator = row(dispositivo, "Operadora")
 
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
@@ -291,6 +306,7 @@ class MainActivity : Activity() {
         tickCount++
         if (tickCount % 5 == 0) {
             updateMemoryAndStorage()
+            updateDeviceAndNetwork()
         }
 
         val i: Intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
@@ -461,6 +477,38 @@ class MainActivity : Activity() {
     private fun formatBytes(bytes: Long): String {
         val gb = bytes / 1024.0 / 1024.0 / 1024.0
         return String.format("%.1f GB", gb)
+    }
+
+    // ---------- Dispositivo e rede ----------
+
+    private fun updateDeviceAndNetwork() {
+        try {
+            vDevModel.text = "${Build.MANUFACTURER} ${Build.MODEL}"
+            vDevAndroid.text = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        } catch (_: Exception) {
+        }
+
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            vDevConn.text = when {
+                caps == null -> "Sem conexão"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Dados móveis"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                else -> "Outra"
+            }
+        } catch (_: Exception) {
+            vDevConn.text = "—"
+        }
+
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            val op = tm.networkOperatorName
+            vDevOperator.text = if (!op.isNullOrBlank()) op else "não disponível"
+        } catch (_: Exception) {
+            vDevOperator.text = "não disponível"
+        }
     }
 
     // ---------- Alarme de carga ----------
