@@ -15,6 +15,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -29,6 +30,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Button
 import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.abs
@@ -206,6 +208,34 @@ class MainActivity : Activity() {
         vWifiSpeed = row(wifi, "Velocidade do link")
         vWifiDistance = row(wifi, "Distância estimada")
         vWifiCongestion = row(wifi, "Canal conflitante")
+
+        val wifiButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val btnNetworks = Button(this).apply {
+            text = "Ver redes próximas"
+            textSize = 11f
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, NetworksActivity::class.java))
+            }
+        }
+        val btnWifiSettings = Button(this).apply {
+            text = "Configurações Wi-Fi"
+            textSize = 11f
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        wifiButtons.addView(
+            btnNetworks,
+            LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) }
+        )
+        wifiButtons.addView(btnWifiSettings, LinearLayout.LayoutParams(0, WRAP, 1f))
+        wifi.addView(wifiButtons)
 
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
