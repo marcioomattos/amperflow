@@ -26,8 +26,10 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.telephony.TelephonyManager
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Button
@@ -53,7 +55,15 @@ class MainActivity : Activity() {
 
     private lateinit var bm: BatteryManager
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var root: LinearLayout
+
+    // Abas
+    private lateinit var tabLabels: List<TextView>
+    private lateinit var tabScreens: List<ScrollView>
+
+    // Rede local
+    private lateinit var vScanStatus: TextView
+    private lateinit var deviceListContainer: LinearLayout
+    private var scanning = false
 
     // Alarme
     private lateinit var swAlarm: Switch
@@ -149,33 +159,51 @@ class MainActivity : Activity() {
         window.statusBarColor = BG
         window.navigationBarColor = BG
 
-        root = LinearLayout(this).apply {
+        // ---- Páginas (uma por aba) ----
+        val bateriaPage = newPage()
+        val dispositivoPage = newPage()
+        val wifiPage = newPage()
+        val redePage = newPage()
+
+        val scrollBateria = wrapInScroll(bateriaPage)
+        val scrollDispositivo = wrapInScroll(dispositivoPage).apply { visibility = View.GONE }
+        val scrollWifi = wrapInScroll(wifiPage).apply { visibility = View.GONE }
+        val scrollRede = wrapInScroll(redePage).apply { visibility = View.GONE }
+
+        val content = FrameLayout(this).apply {
+            addView(scrollBateria, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(scrollDispositivo, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(scrollWifi, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(scrollRede, FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+
+        tabScreens = listOf(scrollBateria, scrollDispositivo, scrollWifi, scrollRede)
+        val tabBar = buildTabBar()
+
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(16), 0, dp(24))
+            addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            addView(tabBar, LinearLayout.LayoutParams(MATCH, WRAP))
         }
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(BG)
-            isFillViewport = true
-            addView(root, ViewGroup.LayoutParams(MATCH, WRAP))
-        }
-        setContentView(scroll)
+        setContentView(outer)
 
-        buildAlarmToggle()
-        buildHero()
+        // ---- Aba Bateria ----
+        buildAlarmToggle(bateriaPage)
+        buildHero(bateriaPage)
 
-        val carga = card("Carga")
+        val carga = card(bateriaPage, "Carga")
         vLevel = row(carga, "Nível")
         vVoltage = row(carga, "Tensão")
         vPower = row(carga, "Potência")
         vEta = row(carga, "Tempo até 100% (estimado)")
         vSource = row(carga, "Fonte")
 
-        val sessao = card("Sessão de carga")
+        val sessao = card(bateriaPage, "Sessão de carga")
         vMin = row(sessao, "Mínima")
         vAvg = row(sessao, "Média")
         vMax = row(sessao, "Máxima")
 
-        val saude = card("Saúde da bateria")
+        val saude = card(bateriaPage, "Saúde da bateria")
         vHealth = row(saude, "Estado")
         vTemp = row(saude, "Temperatura")
         vTech = row(saude, "Tecnologia")
@@ -185,23 +213,35 @@ class MainActivity : Activity() {
         vDesignCap = row(saude, "Capacidade de fábrica")
         vHealthPct = row(saude, "Saúde estimada")
 
-        val ram = card("Memória RAM")
+        val nota = tv(
+            "A corrente depende do hardware do aparelho; alguns não informam. " +
+                "Capacidade estimada fica mais precisa com a bateria acima de 20% e parada em carga.",
+            12f, MUTED
+        )
+        bateriaPage.addView(
+            nota,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(16), dp(20), 0) }
+        )
+
+        // ---- Aba Dispositivo ----
+        val ram = card(dispositivoPage, "Memória RAM")
         vRamTotal = row(ram, "Total")
         vRamUsed = row(ram, "Em uso")
         vRamFree = row(ram, "Disponível")
 
-        val armazenamento = card("Armazenamento")
+        val armazenamento = card(dispositivoPage, "Armazenamento")
         vStoTotal = row(armazenamento, "Total")
         vStoUsed = row(armazenamento, "Usado")
         vStoFree = row(armazenamento, "Livre")
 
-        val dispositivo = card("Dispositivo e rede")
+        val dispositivo = card(dispositivoPage, "Dispositivo e rede")
         vDevModel = row(dispositivo, "Aparelho")
         vDevAndroid = row(dispositivo, "Android")
         vDevConn = row(dispositivo, "Conexão")
         vDevOperator = row(dispositivo, "Operadora")
 
-        val wifi = card("Wi-Fi")
+        // ---- Aba Wi-Fi ----
+        val wifi = card(wifiPage, "Wi-Fi")
         vWifiBand = row(wifi, "Banda")
         vWifiChannel = row(wifi, "Canal")
         vWifiSignal = row(wifi, "Sinal")
@@ -249,15 +289,48 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
         )
 
-        val nota = tv(
-            "A corrente depende do hardware do aparelho; alguns não informam. " +
-                "Capacidade estimada fica mais precisa com a bateria acima de 20% e parada em carga.",
-            12f, MUTED
-        )
-        root.addView(
-            nota,
-            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(16), dp(20), 0) }
-        )
+        // ---- Aba Rede local ----
+        buildRedeLocalTab(redePage)
+    }
+
+    private fun newPage(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(16), 0, dp(24))
+    }
+
+    private fun wrapInScroll(page: LinearLayout): ScrollView = ScrollView(this).apply {
+        setBackgroundColor(BG)
+        isFillViewport = true
+        addView(page, ViewGroup.LayoutParams(MATCH, WRAP))
+    }
+
+    private fun buildTabBar(): LinearLayout {
+        val labels = listOf("🔋 Bateria", "💾 Dispositivo", "📶 Wi-Fi", "🌐 Rede local")
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(CARD)
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val items = mutableListOf<TextView>()
+        labels.forEachIndexed { index, label ->
+            val item = tv(label, 11f, if (index == 0) GREEN else MUTED, index == 0).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                setOnClickListener { selectTab(index) }
+            }
+            items.add(item)
+            bar.addView(item, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        tabLabels = items
+        return bar
+    }
+
+    private fun selectTab(index: Int) {
+        tabScreens.forEachIndexed { i, screen -> screen.visibility = if (i == index) View.VISIBLE else View.GONE }
+        tabLabels.forEachIndexed { i, label ->
+            label.setTextColor(if (i == index) GREEN else MUTED)
+            label.typeface = if (i == index) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
     }
 
     override fun onResume() {
@@ -302,7 +375,7 @@ class MainActivity : Activity() {
         return g
     }
 
-    private fun buildAlarmToggle() {
+    private fun buildAlarmToggle(parent: LinearLayout) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -317,13 +390,13 @@ class MainActivity : Activity() {
         }
         row.addView(label, LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(swAlarm, LinearLayout.LayoutParams(WRAP, WRAP))
-        root.addView(
+        parent.addView(
             row,
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(8), dp(16), 0) }
         )
     }
 
-    private fun buildHero() {
+    private fun buildHero(parent: LinearLayout) {
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -345,20 +418,20 @@ class MainActivity : Activity() {
             tvUnitHint,
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) }
         )
-        root.addView(
+        parent.addView(
             hero,
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(8), dp(16), 0) }
         )
     }
 
-    private fun card(title: String): LinearLayout {
+    private fun card(parent: LinearLayout, title: String): LinearLayout {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = rounded(CARD)
         }
         c.addView(tv(title.uppercase(), 12f, MUTED, true))
-        root.addView(
+        parent.addView(
             c,
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(12), dp(16), 0) }
         )
@@ -742,6 +815,131 @@ class MainActivity : Activity() {
             val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
             RingtoneManager.getRingtone(this, uri)?.play()
         } catch (_: Exception) {
+        }
+    }
+
+    // ---------- Rede local (dispositivos conectados) ----------
+
+    private fun buildRedeLocalTab(parent: LinearLayout) {
+        parent.addView(
+            tv("Dispositivos na rede local", 20f, TEXT, true),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(8), dp(20), dp(4)) }
+        )
+        parent.addView(
+            tv(
+                "Varre os IPs da sua rede Wi-Fi em busca de aparelhos conectados. " +
+                    "Alguns dispositivos não respondem e podem não aparecer na lista.",
+                13f, MUTED
+            ),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(10)) }
+        )
+
+        val btnScan = Button(this).apply {
+            text = "Buscar dispositivos"
+            setOnClickListener { startNetworkScan() }
+        }
+        parent.addView(
+            btnScan,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(8)) }
+        )
+
+        vScanStatus = tv("", 13f, MUTED)
+        parent.addView(
+            vScanStatus,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(8)) }
+        )
+
+        deviceListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        parent.addView(deviceListContainer, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    private fun ownIpDotted(): String? {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION") val ip = wm.connectionInfo.ipAddress
+            if (ip == 0) null else String.format(
+                "%d.%d.%d.%d",
+                ip and 0xff, (ip shr 8) and 0xff, (ip shr 16) and 0xff, (ip shr 24) and 0xff
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startNetworkScan() {
+        if (scanning) return
+        val ownIp = ownIpDotted()
+        if (ownIp == null) {
+            vScanStatus.text = "Conecte-se a uma rede Wi-Fi para buscar dispositivos."
+            return
+        }
+        val base = ownIp.substringBeforeLast(".")
+        scanning = true
+        deviceListContainer.removeAllViews()
+        vScanStatus.text = "Buscando… 0/254"
+
+        val found = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val counter = java.util.concurrent.atomic.AtomicInteger(0)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(32)
+
+        for (host in 1..254) {
+            executor.execute {
+                val ip = "$base.$host"
+                try {
+                    if (java.net.InetAddress.getByName(ip).isReachable(400)) {
+                        found.add(ip)
+                    }
+                } catch (_: Exception) {
+                }
+                val done = counter.incrementAndGet()
+                runOnUiThread {
+                    if (scanning) vScanStatus.text = "Buscando… $done/254"
+                    if (done == 254) {
+                        scanning = false
+                        executor.shutdown()
+                        val sorted = found.toList().sortedBy {
+                            it.substringAfterLast(".").toIntOrNull() ?: 0
+                        }
+                        showScanResults(sorted, ownIp)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showScanResults(ips: List<String>, ownIp: String) {
+        vScanStatus.text = "${ips.size} dispositivo(s) encontrado(s)"
+        deviceListContainer.removeAllViews()
+        if (ips.isEmpty()) {
+            deviceListContainer.addView(
+                tv("Nenhum dispositivo respondeu.", 14f, MUTED),
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(8), dp(20), 0) }
+            )
+            return
+        }
+        for (ip in ips) {
+            val isOwn = ip == ownIp
+            var hostname: String? = null
+            try {
+                val h = java.net.InetAddress.getByName(ip).canonicalHostName
+                if (h != ip) hostname = h
+            } catch (_: Exception) {
+            }
+            val cardView = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = rounded(if (isOwn) Color.parseColor("#1F2A22") else CARD)
+            }
+            val label = hostname ?: ip
+            val suffix = if (isOwn) "  (este aparelho)" else ""
+            cardView.addView(tv("$label$suffix", 15f, if (isOwn) GREEN else TEXT, true))
+            if (hostname != null) {
+                cardView.addView(tv(ip, 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+            }
+            deviceListContainer.addView(
+                cardView,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(6), dp(20), 0) }
+            )
         }
     }
 
