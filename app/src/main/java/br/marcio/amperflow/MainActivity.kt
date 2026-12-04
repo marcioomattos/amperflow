@@ -1,8 +1,10 @@
 package br.marcio.amperflow
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
@@ -30,6 +32,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.pow
 
 class MainActivity : Activity() {
 
@@ -100,6 +104,10 @@ class MainActivity : Activity() {
     private lateinit var vWifiChannel: TextView
     private lateinit var vWifiSignal: TextView
     private lateinit var vWifiSpeed: TextView
+    private lateinit var vWifiDistance: TextView
+    private lateinit var vWifiCongestion: TextView
+    private var hasLocationPermission = false
+    private var wifiScanTick = 0
 
     // 0 = auto, 1 = valor em µA, 2 = valor em mA
     private var unitMode = 0
@@ -123,9 +131,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private val LOCATION_REQUEST_CODE = 1001
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+
+        hasLocationPermission = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasLocationPermission) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), LOCATION_REQUEST_CODE)
+        }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = BG
@@ -188,6 +204,8 @@ class MainActivity : Activity() {
         vWifiChannel = row(wifi, "Canal")
         vWifiSignal = row(wifi, "Sinal")
         vWifiSpeed = row(wifi, "Velocidade do link")
+        vWifiDistance = row(wifi, "Distância estimada")
+        vWifiCongestion = row(wifi, "Canal conflitante")
 
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
@@ -208,6 +226,18 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(ticker)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == LOCATION_REQUEST_CODE) {
+            hasLocationPermission = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+        }
     }
 
     // ---------- UI helpers ----------
@@ -537,6 +567,8 @@ class MainActivity : Activity() {
                 vWifiChannel.text = "—"
                 vWifiSignal.text = "—"
                 vWifiSpeed.text = "—"
+                vWifiDistance.text = "—"
+                vWifiCongestion.text = "—"
                 return
             }
 
@@ -559,11 +591,67 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             val linkSpeed = info.linkSpeed
             vWifiSpeed.text = if (linkSpeed > 0) "$linkSpeed Mbps" else "não informada"
+
+            vWifiDistance.text = if (rssi != 0 && rssi > -127 && freq > 0) {
+                String.format("~%.1f m (estimativa)", estimateDistanceMeters(rssi, freq))
+            } else "—"
+
+            updateChannelCongestion(wm, freq, ch)
         } catch (_: Exception) {
             vWifiBand.text = "—"
             vWifiChannel.text = "—"
             vWifiSignal.text = "—"
             vWifiSpeed.text = "—"
+            vWifiDistance.text = "—"
+            vWifiCongestion.text = "—"
+        }
+    }
+
+    // Fórmula de perda de percurso no espaço livre (FSPL) — estimativa grosseira,
+    // não considera paredes/obstáculos, serve só de referência aproximada.
+    private fun estimateDistanceMeters(rssiDbm: Int, freqMhz: Int): Double {
+        val exponent = (27.55 - (20 * log10(freqMhz.toDouble())) + abs(rssiDbm)) / 20.0
+        return 10.0.pow(exponent)
+    }
+
+    private fun updateChannelCongestion(wm: WifiManager, ownFreq: Int, ownChannel: Int) {
+        if (!hasLocationPermission) {
+            vWifiCongestion.text = "requer permissão de localização"
+            return
+        }
+        try {
+            wifiScanTick++
+            if (wifiScanTick % 12 == 1) {
+                @Suppress("DEPRECATION")
+                wm.startScan()
+            }
+            @Suppress("DEPRECATION")
+            val results = wm.scanResults
+            if (results.isNullOrEmpty()) {
+                vWifiCongestion.text = "aguardando varredura…"
+                return
+            }
+            var sameChannelOthers = 0
+            var totalVisible = 0
+            for (r in results) {
+                totalVisible++
+                val rCh = frequencyToChannel(r.frequency)
+                if (rCh == ownChannel && r.frequency == ownFreq) {
+                    // provável próprio AP ou mesh; não conta como conflito
+                    continue
+                }
+                if (rCh == ownChannel) sameChannelOthers++
+            }
+            vWifiCongestion.text = when {
+                totalVisible == 0 -> "nenhuma rede visível"
+                sameChannelOthers == 0 -> "canal livre ($totalVisible redes por perto)"
+                sameChannelOthers <= 2 -> "$sameChannelOthers rede(s) no mesmo canal (leve)"
+                else -> "$sameChannelOthers redes no mesmo canal (congestionado)"
+            }
+        } catch (e: SecurityException) {
+            vWifiCongestion.text = "requer permissão de localização"
+        } catch (_: Exception) {
+            vWifiCongestion.text = "não disponível"
         }
     }
 
