@@ -350,8 +350,11 @@ class MainActivity : Activity() {
         var soh = -1
         if (Build.VERSION.SDK_INT >= 34) {
             cycles = i.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)
-            val s = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
-            if (s in 1..100) soh = s
+            // BATTERY_PROPERTY_STATE_OF_HEALTH = 10 (API 35+), usar valor direto para compilar com SDK 34
+            try {
+                val s = bm.getIntProperty(10)
+                if (s in 1..100) soh = s
+            } catch (_: Exception) {}
         }
         vCycles.text = if (cycles >= 0) "$cycles" else "não informado"
         vSoh.text = if (soh > 0) "$soh%" else "não informado"
