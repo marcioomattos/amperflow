@@ -1,22 +1,29 @@
 package br.marcio.amperflow
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.RingtoneManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -37,6 +44,9 @@ class MainActivity : Activity() {
     private lateinit var bm: BatteryManager
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var root: LinearLayout
+
+    // Alarme
+    private lateinit var swAlarm: Switch
 
     // Hero
     private lateinit var tvCurrent: TextView
@@ -65,6 +75,16 @@ class MainActivity : Activity() {
     private lateinit var vDesignCap: TextView
     private lateinit var vHealthPct: TextView
 
+    // Memória RAM
+    private lateinit var vRamTotal: TextView
+    private lateinit var vRamUsed: TextView
+    private lateinit var vRamFree: TextView
+
+    // Armazenamento
+    private lateinit var vStoTotal: TextView
+    private lateinit var vStoUsed: TextView
+    private lateinit var vStoFree: TextView
+
     // 0 = auto, 1 = valor em µA, 2 = valor em mA
     private var unitMode = 0
 
@@ -73,6 +93,10 @@ class MainActivity : Activity() {
     private var sessionSum = 0.0
     private var sessionCount = 0
     private var lastKey = -1
+
+    private var tickCount = 0
+    private var alarmEnabled = false
+    private var alarmTriggered = false
 
     private val designCapacityMah: Double? by lazy { readDesignCapacity() }
 
@@ -102,6 +126,7 @@ class MainActivity : Activity() {
         }
         setContentView(scroll)
 
+        buildAlarmToggle()
         buildHero()
 
         val carga = card("Carga")
@@ -125,6 +150,16 @@ class MainActivity : Activity() {
         vFullCap = row(saude, "Capacidade atual (estimada)")
         vDesignCap = row(saude, "Capacidade de fábrica")
         vHealthPct = row(saude, "Saúde estimada")
+
+        val ram = card("Memória RAM")
+        vRamTotal = row(ram, "Total")
+        vRamUsed = row(ram, "Em uso")
+        vRamFree = row(ram, "Disponível")
+
+        val armazenamento = card("Armazenamento")
+        vStoTotal = row(armazenamento, "Total")
+        vStoUsed = row(armazenamento, "Usado")
+        vStoFree = row(armazenamento, "Livre")
 
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
@@ -165,6 +200,27 @@ class MainActivity : Activity() {
         g.setColor(color)
         g.cornerRadius = dp(16).toFloat()
         return g
+    }
+
+    private fun buildAlarmToggle() {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = rounded(CARD)
+        }
+        val label = tv("Alarme ao chegar em 80%", 14f, TEXT)
+        swAlarm = Switch(this)
+        swAlarm.setOnCheckedChangeListener { _, checked ->
+            alarmEnabled = checked
+            if (!checked) alarmTriggered = false
+        }
+        row.addView(label, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(swAlarm, LinearLayout.LayoutParams(WRAP, WRAP))
+        root.addView(
+            row,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), dp(8), dp(16), 0) }
+        )
     }
 
     private fun buildHero() {
@@ -232,6 +288,11 @@ class MainActivity : Activity() {
     }
 
     private fun update() {
+        tickCount++
+        if (tickCount % 5 == 0) {
+            updateMemoryAndStorage()
+        }
+
         val i: Intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
 
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -365,6 +426,67 @@ class MainActivity : Activity() {
         vHealthPct.text = if (fullMah != null && design != null && design > 0) {
             String.format("%.0f%%", (fullMah / design * 100.0).coerceAtMost(100.0))
         } else "—"
+
+        checkChargeAlarm(charging, pct)
+    }
+
+    // ---------- Memória RAM e Armazenamento ----------
+
+    private fun updateMemoryAndStorage() {
+        try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            val totalRam = mi.totalMem
+            val availRam = mi.availMem
+            val usedRam = totalRam - availRam
+            vRamTotal.text = formatBytes(totalRam)
+            vRamUsed.text = formatBytes(usedRam)
+            vRamFree.text = formatBytes(availRam)
+        } catch (_: Exception) {
+        }
+
+        try {
+            val stat = StatFs(Environment.getExternalStorageDirectory().path)
+            val totalSto = stat.totalBytes
+            val freeSto = stat.availableBytes
+            val usedSto = totalSto - freeSto
+            vStoTotal.text = formatBytes(totalSto)
+            vStoUsed.text = formatBytes(usedSto)
+            vStoFree.text = formatBytes(freeSto)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val gb = bytes / 1024.0 / 1024.0 / 1024.0
+        return String.format("%.1f GB", gb)
+    }
+
+    // ---------- Alarme de carga ----------
+
+    private fun checkChargeAlarm(charging: Boolean, pct: Double) {
+        if (!charging || pct < 80) {
+            alarmTriggered = false
+            return
+        }
+        if (alarmEnabled && !alarmTriggered) {
+            alarmTriggered = true
+            triggerAlarm()
+        }
+    }
+
+    private fun triggerAlarm() {
+        try {
+            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            vibrator.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
+        }
+        try {
+            val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
+            RingtoneManager.getRingtone(this, uri)?.play()
+        } catch (_: Exception) {
+        }
     }
 
     // Capacidade de fábrica via PowerProfile (API interna; pode ser bloqueada)
