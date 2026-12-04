@@ -25,10 +25,14 @@ import android.os.StatFs
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.telephony.TelephonyManager
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -69,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var vResumoVerdict: TextView
     private lateinit var vResumoDetails: TextView
     private lateinit var btnResumoTest: Button
+    private lateinit var etPlanSpeed: EditText
     private var checkingNetwork = false
 
     // Alarme
@@ -971,6 +976,31 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(14)) }
         )
 
+        parent.addView(
+            tv("Velocidade contratada (Mbps) — opcional", 12f, MUTED),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(4)) }
+        )
+        etPlanSpeed = EditText(this).apply {
+            hint = "Ex.: 300"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(loadPlanSpeed())
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+            background = rounded(CARD)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    savePlanSpeed(s?.toString() ?: "")
+                }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            })
+        }
+        parent.addView(
+            etPlanSpeed,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(14)) }
+        )
+
         val verdictCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(20), dp(16), dp(20))
@@ -1030,6 +1060,7 @@ class MainActivity : Activity() {
         vResumoVerdict.text = "Verificando sua rede…"
         vResumoDetails.text = "Isso pode levar alguns segundos."
 
+        val planSpeed = planSpeedMbps()
         val channel = frequencyToChannel(freq)
         var congestionCount: Int? = null
         var deviceCount: Int? = null
@@ -1043,7 +1074,7 @@ class MainActivity : Activity() {
                     checkingNetwork = false
                     btnResumoTest.isEnabled = true
                     btnResumoTest.text = "Verificar minha rede"
-                    showNetworkVerdict(rssi, channel, congestionCount, deviceCount, downMbps, upMbps)
+                    showNetworkVerdict(rssi, channel, congestionCount, deviceCount, downMbps, upMbps, planSpeed)
                 }
             }
         }
@@ -1169,11 +1200,22 @@ class MainActivity : Activity() {
         congestionCount: Int?,
         deviceCount: Int?,
         downMbps: Double?,
-        upMbps: Double?
+        upMbps: Double?,
+        planSpeed: Double?
     ) {
         val signalOk = rssi >= -75
         val channelBad = (congestionCount ?: 0) >= 3
-        val speedBad = downMbps != null && downMbps < 10
+
+        // Se o cliente informou a velocidade do plano, julga em % do contratado;
+        // sem isso, cai nos limites fixos (menos precisos, mas ainda úteis).
+        val speedPercent = if (planSpeed != null && planSpeed > 0 && downMbps != null) {
+            (downMbps / planSpeed) * 100.0
+        } else null
+        val speedBad = when {
+            speedPercent != null -> speedPercent < 40
+            downMbps != null -> downMbps < 10
+            else -> false
+        }
         val speedUnknown = downMbps == null
 
         val problems = mutableListOf<String>()
@@ -1187,9 +1229,13 @@ class MainActivity : Activity() {
             )
         }
         if (speedBad) {
+            val detalhe = if (speedPercent != null) {
+                "${String.format("%.0f", downMbps)} Mbps, só ${String.format("%.0f", speedPercent)}% do plano contratado"
+            } else {
+                "${String.format("%.0f", downMbps)} Mbps"
+            }
             problems.add(
-                "Velocidade baixa (${String.format("%.0f", downMbps)} Mbps) — " +
-                    "pode ser o provedor, o roteador ou muitos aparelhos usando ao mesmo tempo"
+                "Velocidade baixa ($detalhe) — pode ser o provedor, o roteador ou muitos aparelhos usando ao mesmo tempo"
             )
         }
         if ((deviceCount ?: 0) > 15) {
@@ -1214,12 +1260,41 @@ class MainActivity : Activity() {
             "Velocidade: " + (downMbps?.let { String.format("%.0f Mbps baixar", it) } ?: "não medida")
         )
         upMbps?.let { details.append(String.format(" • %.0f Mbps enviar", it)) }
+        if (speedPercent != null) {
+            details.append(String.format(" • %.0f%% do plano (%.0f Mbps)", speedPercent, planSpeed))
+        }
 
         if (problems.isNotEmpty()) {
             details.append("\n\nSugestões:\n")
             details.append(problems.joinToString("\n") { "• $it" })
         }
         vResumoDetails.text = details.toString()
+    }
+
+    private fun planSpeedMbps(): Double? {
+        return try {
+            val text = etPlanSpeed.text?.toString()?.trim()
+            if (text.isNullOrEmpty()) null else text.replace(",", ".").toDoubleOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun savePlanSpeed(value: String) {
+        try {
+            getSharedPreferences("amperflow_prefs", Context.MODE_PRIVATE)
+                .edit().putString("plan_speed_mbps", value).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadPlanSpeed(): String {
+        return try {
+            getSharedPreferences("amperflow_prefs", Context.MODE_PRIVATE)
+                .getString("plan_speed_mbps", "") ?: ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     // Capacidade de fábrica via PowerProfile (API interna; pode ser bloqueada)
