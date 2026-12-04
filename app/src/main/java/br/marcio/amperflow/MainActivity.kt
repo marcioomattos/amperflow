@@ -129,6 +129,7 @@ class MainActivity : Activity() {
     private lateinit var vWifiSpeed: TextView
     private lateinit var vWifiDistance: TextView
     private lateinit var vWifiCongestion: TextView
+    private lateinit var vWifiRoamHint: TextView
     private var hasLocationPermission = false
     private var wifiScanTick = 0
 
@@ -262,6 +263,12 @@ class MainActivity : Activity() {
         vWifiSpeed = row(wifi, "Velocidade do link")
         vWifiDistance = row(wifi, "Distância estimada")
         vWifiCongestion = row(wifi, "Canal conflitante")
+
+        vWifiRoamHint = tv("", 12f, ORANGE).apply { visibility = View.GONE }
+        wifi.addView(
+            vWifiRoamHint,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+        )
 
         val wifiButtons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -728,7 +735,13 @@ class MainActivity : Activity() {
                 String.format("~%.1f m (estimativa)", estimateDistanceMeters(rssi, freq))
             } else "—"
 
-            updateChannelCongestion(wm, freq, ch)
+            @Suppress("DEPRECATION")
+            val ssid = currentSsidClean(info.ssid)
+            @Suppress("DEPRECATION")
+            val bssid = info.bssid
+            if (ssid != null) rememberKnownSsid(ssid)
+
+            updateChannelCongestion(wm, freq, ch, ssid, bssid, rssi)
         } catch (_: Exception) {
             vWifiBand.text = "—"
             vWifiChannel.text = "—"
@@ -736,7 +749,13 @@ class MainActivity : Activity() {
             vWifiSpeed.text = "—"
             vWifiDistance.text = "—"
             vWifiCongestion.text = "—"
+            vWifiRoamHint.visibility = View.GONE
         }
+    }
+
+    private fun currentSsidClean(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw == "<unknown ssid>") return null
+        return raw.removeSurrounding("\"")
     }
 
     // Fórmula de perda de percurso no espaço livre (FSPL) — estimativa grosseira,
@@ -746,9 +765,17 @@ class MainActivity : Activity() {
         return 10.0.pow(exponent)
     }
 
-    private fun updateChannelCongestion(wm: WifiManager, ownFreq: Int, ownChannel: Int) {
+    private fun updateChannelCongestion(
+        wm: WifiManager,
+        ownFreq: Int,
+        ownChannel: Int,
+        ownSsid: String?,
+        ownBssid: String?,
+        ownRssi: Int
+    ) {
         if (!hasLocationPermission) {
             vWifiCongestion.text = "requer permissão de localização"
+            vWifiRoamHint.visibility = View.GONE
             return
         }
         try {
@@ -761,6 +788,7 @@ class MainActivity : Activity() {
             val results = wm.scanResults
             if (results.isNullOrEmpty()) {
                 vWifiCongestion.text = "aguardando varredura…"
+                vWifiRoamHint.visibility = View.GONE
                 return
             }
             var sameChannelOthers = 0
@@ -774,6 +802,7 @@ class MainActivity : Activity() {
                 }
                 if (rCh == ownChannel) sameChannelOthers++
             }
+            updateRoamingHint(results, ownSsid, ownBssid, ownRssi)
             vWifiCongestion.text = when {
                 totalVisible == 0 -> "nenhuma rede visível"
                 sameChannelOthers == 0 -> "canal livre ($totalVisible redes por perto)"
@@ -784,6 +813,66 @@ class MainActivity : Activity() {
             vWifiCongestion.text = "requer permissão de localização"
         } catch (_: Exception) {
             vWifiCongestion.text = "não disponível"
+        }
+    }
+
+    // Avisa se uma rede com o mesmo nome (outro AP de mesh/repetidor) ou uma rede
+    // já conhecida (usada antes neste app) está visível com sinal bem mais forte.
+    private fun updateRoamingHint(
+        results: List<android.net.wifi.ScanResult>,
+        ownSsid: String?,
+        ownBssid: String?,
+        ownRssi: Int
+    ) {
+        if (ownSsid == null || ownRssi == 0 || ownRssi <= -127) {
+            vWifiRoamHint.visibility = View.GONE
+            return
+        }
+        val known = loadKnownSsids()
+        var bestSsid: String? = null
+        var bestRssi = ownRssi
+        for (r in results) {
+            @Suppress("DEPRECATION") val rSsid = r.SSID
+            if (rSsid.isNullOrEmpty()) continue
+            @Suppress("DEPRECATION") val rBssid = r.BSSID
+            if (rBssid != null && rBssid == ownBssid) continue // é o próprio AP
+            val isSameNetwork = rSsid == ownSsid
+            val isKnownOther = known.contains(rSsid)
+            if (!isSameNetwork && !isKnownOther) continue
+            if (r.level > bestRssi) {
+                bestRssi = r.level
+                bestSsid = rSsid
+            }
+        }
+        if (bestSsid != null && bestRssi - ownRssi >= 10) {
+            vWifiRoamHint.visibility = View.VISIBLE
+            vWifiRoamHint.text = "⚠️ \"$bestSsid\" está com sinal bem melhor aqui " +
+                "($bestRssi dBm vs $ownRssi dBm atual). Considere trocar ou se aproximar dela."
+        } else {
+            vWifiRoamHint.visibility = View.GONE
+        }
+    }
+
+    private fun rememberKnownSsid(ssid: String) {
+        if (ssid.isEmpty()) return
+        try {
+            val prefs = getSharedPreferences("amperflow_prefs", Context.MODE_PRIVATE)
+            val current = prefs.getStringSet("known_ssids", emptySet()) ?: emptySet()
+            if (!current.contains(ssid)) {
+                val updated = HashSet(current)
+                updated.add(ssid)
+                prefs.edit().putStringSet("known_ssids", updated).apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadKnownSsids(): Set<String> {
+        return try {
+            getSharedPreferences("amperflow_prefs", Context.MODE_PRIVATE)
+                .getStringSet("known_ssids", emptySet()) ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
         }
     }
 
