@@ -9,7 +9,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="AmperFlow"
+        android:label="Meu Celular"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
