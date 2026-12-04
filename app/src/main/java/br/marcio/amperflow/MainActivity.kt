@@ -237,6 +237,18 @@ class MainActivity : Activity() {
         wifiButtons.addView(btnWifiSettings, LinearLayout.LayoutParams(0, WRAP, 1f))
         wifi.addView(wifiButtons)
 
+        val btnSignalWalk = Button(this).apply {
+            text = "Medir sinal por distância"
+            textSize = 11f
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SignalWalkActivity::class.java))
+            }
+        }
+        wifi.addView(
+            btnSignalWalk,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+        )
+
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
                 "Capacidade estimada fica mais precisa com a bateria acima de 20% e parada em carga.",
