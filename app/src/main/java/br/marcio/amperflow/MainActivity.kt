@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private lateinit var vScanStatus: TextView
     private lateinit var deviceListContainer: LinearLayout
     private var scanning = false
+    private val vendorViews = mutableMapOf<String, TextView>()
+    private val vendorCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     // Resumo
     private lateinit var vResumoVerdict: TextView
@@ -933,8 +935,9 @@ class MainActivity : Activity() {
         )
         parent.addView(
             tv(
-                "Varre os IPs da sua rede Wi-Fi em busca de aparelhos conectados. " +
-                    "Alguns dispositivos não respondem e podem não aparecer na lista.",
+                "Varre os IPs da sua rede Wi-Fi em busca de aparelhos conectados e tenta identificar " +
+                    "o fabricante de cada um. Alguns dispositivos não respondem e podem não aparecer " +
+                    "na lista; o fabricante pode não ser identificado em alguns aparelhos Android.",
                 13f, MUTED
             ),
             LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(10)) }
@@ -1016,6 +1019,7 @@ class MainActivity : Activity() {
     private fun showScanResults(ips: List<String>, ownIp: String) {
         vScanStatus.text = "${ips.size} dispositivo(s) encontrado(s)"
         deviceListContainer.removeAllViews()
+        vendorViews.clear()
         if (ips.isEmpty()) {
             deviceListContainer.addView(
                 tv("Nenhum dispositivo respondeu.", 14f, MUTED),
@@ -1042,11 +1046,79 @@ class MainActivity : Activity() {
             if (hostname != null) {
                 cardView.addView(tv(ip, 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
             }
+            val vendorView = tv("identificando fabricante…", 12f, MUTED).apply {
+                setPadding(0, dp(4), 0, 0)
+            }
+            cardView.addView(vendorView)
+            vendorViews[ip] = vendorView
             deviceListContainer.addView(
                 cardView,
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(6), dp(20), 0) }
             )
         }
+        resolveVendorsAsync(ips)
+    }
+
+    // ---------- Identificação de fabricante via MAC (tabela ARP + macvendors.com) ----------
+
+    private fun readArpTable(): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        try {
+            java.io.File("/proc/net/arp").forEachLine { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 4 && parts[0] != "IP") {
+                    val mac = parts[3]
+                    if (mac.isNotEmpty() && mac != "00:00:00:00:00:00") {
+                        map[parts[0]] = mac
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return map
+    }
+
+    private fun lookupVendor(mac: String): String? {
+        val prefix = mac.uppercase().replace(":", "").take(6)
+        if (prefix.length < 6) return null
+        vendorCache[prefix]?.let { return it }
+        return try {
+            val url = java.net.URL("https://api.macvendors.com/$mac")
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            conn.requestMethod = "GET"
+            val code = conn.responseCode
+            val result = if (code == 200) conn.inputStream.bufferedReader().readText().trim() else null
+            conn.disconnect()
+            if (!result.isNullOrEmpty()) vendorCache[prefix] = result
+            result
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveVendorsAsync(ips: List<String>) {
+        Thread {
+            val arp = readArpTable()
+            for (ip in ips) {
+                val mac = arp[ip]
+                val vendor = if (mac != null) lookupVendor(mac) else null
+                val view = vendorViews[ip]
+                val text = when {
+                    vendor != null -> vendor
+                    mac != null -> "fabricante não identificado"
+                    else -> "" // não foi possível ler o MAC (restrição do Android)
+                }
+                if (view != null) {
+                    runOnUiThread { view.text = text }
+                }
+                if (mac != null) {
+                    try { Thread.sleep(1100) } catch (_: InterruptedException) {
+                    } // respeita limite da API gratuita (~1 req/s)
+                }
+            }
+        }.start()
     }
 
     // ---------- Resumo (veredito simples: sinal + canal + dispositivos + velocidade) ----------
