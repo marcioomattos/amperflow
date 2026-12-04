@@ -65,6 +65,12 @@ class MainActivity : Activity() {
     private lateinit var deviceListContainer: LinearLayout
     private var scanning = false
 
+    // Resumo
+    private lateinit var vResumoVerdict: TextView
+    private lateinit var vResumoDetails: TextView
+    private lateinit var btnResumoTest: Button
+    private var checkingNetwork = false
+
     // Alarme
     private lateinit var swAlarm: Switch
 
@@ -160,24 +166,27 @@ class MainActivity : Activity() {
         window.navigationBarColor = BG
 
         // ---- Páginas (uma por aba) ----
+        val resumoPage = newPage()
         val bateriaPage = newPage()
         val dispositivoPage = newPage()
         val wifiPage = newPage()
         val redePage = newPage()
 
-        val scrollBateria = wrapInScroll(bateriaPage)
+        val scrollResumo = wrapInScroll(resumoPage)
+        val scrollBateria = wrapInScroll(bateriaPage).apply { visibility = View.GONE }
         val scrollDispositivo = wrapInScroll(dispositivoPage).apply { visibility = View.GONE }
         val scrollWifi = wrapInScroll(wifiPage).apply { visibility = View.GONE }
         val scrollRede = wrapInScroll(redePage).apply { visibility = View.GONE }
 
         val content = FrameLayout(this).apply {
+            addView(scrollResumo, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(scrollBateria, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(scrollDispositivo, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(scrollWifi, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(scrollRede, FrameLayout.LayoutParams(MATCH, MATCH))
         }
 
-        tabScreens = listOf(scrollBateria, scrollDispositivo, scrollWifi, scrollRede)
+        tabScreens = listOf(scrollResumo, scrollBateria, scrollDispositivo, scrollWifi, scrollRede)
         val tabBar = buildTabBar()
 
         val outer = LinearLayout(this).apply {
@@ -291,6 +300,9 @@ class MainActivity : Activity() {
 
         // ---- Aba Rede local ----
         buildRedeLocalTab(redePage)
+
+        // ---- Aba Resumo ----
+        buildResumoTab(resumoPage)
     }
 
     private fun newPage(): LinearLayout = LinearLayout(this).apply {
@@ -305,7 +317,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildTabBar(): LinearLayout {
-        val labels = listOf("🔋 Bateria", "💾 Dispositivo", "📶 Wi-Fi", "🌐 Rede local")
+        val labels = listOf("✅ Resumo", "🔋 Bateria", "💾 Dispositivo", "📶 Wi-Fi", "🌐 Rede local")
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(CARD)
@@ -941,6 +953,273 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(6), dp(20), 0) }
             )
         }
+    }
+
+    // ---------- Resumo (veredito simples: sinal + canal + dispositivos + velocidade) ----------
+
+    private fun buildResumoTab(parent: LinearLayout) {
+        parent.addView(
+            tv("Como está minha rede?", 22f, TEXT, true),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(8), dp(20), dp(4)) }
+        )
+        parent.addView(
+            tv(
+                "Verifica sinal, canal, dispositivos conectados e velocidade real, " +
+                    "e dá um veredito simples sobre sua rede.",
+                13f, MUTED
+            ),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(14)) }
+        )
+
+        val verdictCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(20))
+            background = rounded(CARD)
+        }
+        vResumoVerdict = tv("Toque em \"Verificar minha rede\" para começar", 18f, TEXT, true).apply {
+            gravity = Gravity.CENTER
+        }
+        vResumoDetails = tv("", 13f, MUTED)
+        verdictCard.addView(vResumoVerdict)
+        verdictCard.addView(
+            vResumoDetails,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) }
+        )
+        parent.addView(
+            verdictCard,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(12)) }
+        )
+
+        btnResumoTest = Button(this).apply {
+            text = "Verificar minha rede"
+            setOnClickListener { runFullNetworkCheck() }
+        }
+        parent.addView(
+            btnResumoTest,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), 0, dp(20), dp(8)) }
+        )
+
+        parent.addView(
+            tv(
+                "A velocidade é medida baixando/enviando dados reais pela internet; " +
+                    "pode variar conforme o momento e o servidor usado como referência.",
+                11f, MUTED
+            ),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(20), dp(4), dp(20), 0) }
+        )
+    }
+
+    private fun runFullNetworkCheck() {
+        if (checkingNetwork) return
+
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        @Suppress("DEPRECATION") val info = wm.connectionInfo
+        @Suppress("DEPRECATION") val rssi = info.rssi
+        @Suppress("DEPRECATION") val freq = info.frequency
+        val onWifi = rssi != 0 && rssi > -127 && freq > 0
+
+        if (!onWifi) {
+            vResumoVerdict.text = "📶 Sem Wi-Fi conectado"
+            vResumoDetails.text = "Conecte-se a uma rede Wi-Fi para verificar."
+            return
+        }
+
+        checkingNetwork = true
+        btnResumoTest.isEnabled = false
+        btnResumoTest.text = "Verificando…"
+        vResumoVerdict.text = "Verificando sua rede…"
+        vResumoDetails.text = "Isso pode levar alguns segundos."
+
+        val channel = frequencyToChannel(freq)
+        var congestionCount: Int? = null
+        var deviceCount: Int? = null
+        var downMbps: Double? = null
+        var upMbps: Double? = null
+        val pending = java.util.concurrent.atomic.AtomicInteger(3)
+
+        fun maybeFinish() {
+            if (pending.decrementAndGet() == 0) {
+                runOnUiThread {
+                    checkingNetwork = false
+                    btnResumoTest.isEnabled = true
+                    btnResumoTest.text = "Verificar minha rede"
+                    showNetworkVerdict(rssi, channel, congestionCount, deviceCount, downMbps, upMbps)
+                }
+            }
+        }
+
+        // 1) Congestão de canal (usa resultados de varredura já disponíveis; mesmo canal, ignorando a própria rede)
+        Thread {
+            congestionCount = try {
+                if (hasLocationPermission) {
+                    @Suppress("DEPRECATION") val results = wm.scanResults
+                    if (results.isNullOrEmpty()) null
+                    else {
+                        var sameChannelOthers = 0
+                        var ownCounted = false
+                        for (r in results) {
+                            val rCh = frequencyToChannel(r.frequency)
+                            if (rCh != channel) continue
+                            if (r.frequency == freq && !ownCounted) {
+                                ownCounted = true
+                                continue
+                            }
+                            sameChannelOthers++
+                        }
+                        sameChannelOthers
+                    }
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+            maybeFinish()
+        }.start()
+
+        // 2) Dispositivos na rede local
+        Thread {
+            deviceCount = try { quickDeviceCount() } catch (_: Exception) { null }
+            maybeFinish()
+        }.start()
+
+        // 3) Teste de velocidade real
+        Thread {
+            downMbps = try { measureDownloadMbps() } catch (_: Exception) { null }
+            upMbps = try { measureUploadMbps() } catch (_: Exception) { null }
+            maybeFinish()
+        }.start()
+    }
+
+    private fun quickDeviceCount(): Int? {
+        val ownIp = ownIpDotted() ?: return null
+        val base = ownIp.substringBeforeLast(".")
+        val found = java.util.concurrent.atomic.AtomicInteger(0)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(32)
+        val latch = java.util.concurrent.CountDownLatch(254)
+        for (host in 1..254) {
+            executor.execute {
+                try {
+                    val ip = "$base.$host"
+                    if (java.net.InetAddress.getByName(ip).isReachable(400)) {
+                        found.incrementAndGet()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        executor.shutdownNow()
+        return found.get()
+    }
+
+    private fun measureDownloadMbps(): Double? {
+        val url = java.net.URL("https://speed.cloudflare.com/__down?bytes=20000000")
+        val conn = url.openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 5000
+        conn.readTimeout = 15000
+        conn.connect()
+        val start = System.nanoTime()
+        val input = conn.inputStream
+        val buffer = ByteArray(65536)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+        }
+        val elapsedSec = (System.nanoTime() - start) / 1_000_000_000.0
+        input.close()
+        conn.disconnect()
+        return if (elapsedSec > 0.1 && total > 0) (total * 8.0 / 1_000_000.0) / elapsedSec else null
+    }
+
+    private fun measureUploadMbps(): Double? {
+        val uploadBytes = 5_000_000
+        val url = java.net.URL("https://speed.cloudflare.com/__up")
+        val conn = url.openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5000
+        conn.readTimeout = 15000
+        conn.setFixedLengthStreamingMode(uploadBytes)
+        conn.connect()
+        val payload = ByteArray(65536)
+        val start = System.nanoTime()
+        val out = conn.outputStream
+        var sent = 0
+        while (sent < uploadBytes) {
+            val chunk = minOf(payload.size, uploadBytes - sent)
+            out.write(payload, 0, chunk)
+            sent += chunk
+        }
+        out.flush()
+        out.close()
+        val responseCode = conn.responseCode
+        val elapsedSec = (System.nanoTime() - start) / 1_000_000_000.0
+        conn.disconnect()
+        return if (elapsedSec > 0.1 && responseCode in 200..299) {
+            (sent * 8.0 / 1_000_000.0) / elapsedSec
+        } else null
+    }
+
+    private fun showNetworkVerdict(
+        rssi: Int,
+        channel: Int,
+        congestionCount: Int?,
+        deviceCount: Int?,
+        downMbps: Double?,
+        upMbps: Double?
+    ) {
+        val signalOk = rssi >= -75
+        val channelBad = (congestionCount ?: 0) >= 3
+        val speedBad = downMbps != null && downMbps < 10
+        val speedUnknown = downMbps == null
+
+        val problems = mutableListOf<String>()
+        if (!signalOk) {
+            problems.add("Sinal Wi-Fi fraco ($rssi dBm) — tente ficar mais perto do roteador")
+        }
+        if (channelBad) {
+            problems.add(
+                "Canal $channel congestionado (${congestionCount} rede(s) vizinha(s) no mesmo canal) — " +
+                    "considere trocar o canal no roteador"
+            )
+        }
+        if (speedBad) {
+            problems.add(
+                "Velocidade baixa (${String.format("%.0f", downMbps)} Mbps) — " +
+                    "pode ser o provedor, o roteador ou muitos aparelhos usando ao mesmo tempo"
+            )
+        }
+        if ((deviceCount ?: 0) > 15) {
+            problems.add("Muitos dispositivos conectados ($deviceCount) — pode estar sobrecarregando a rede")
+        }
+
+        val okCount = listOf(signalOk, !channelBad, !speedBad).count { it }
+        val verdict = when {
+            problems.isEmpty() && !speedUnknown -> "✅ Sua rede está boa"
+            okCount >= 2 -> "⚠️ Sua rede está razoável"
+            else -> "❌ Sua rede pode estar com problema"
+        }
+        vResumoVerdict.text = verdict
+
+        val details = StringBuilder()
+        details.append("Sinal: $rssi dBm (${rssiQuality(rssi)})\n")
+        details.append("Canal: ${if (channel > 0) channel else "—"}")
+        congestionCount?.let { details.append(" • $it rede(s) no mesmo canal") }
+        details.append("\n")
+        details.append("Dispositivos na rede: ${deviceCount ?: "não verificado"}\n")
+        details.append(
+            "Velocidade: " + (downMbps?.let { String.format("%.0f Mbps baixar", it) } ?: "não medida")
+        )
+        upMbps?.let { details.append(String.format(" • %.0f Mbps enviar", it)) }
+
+        if (problems.isNotEmpty()) {
+            details.append("\n\nSugestões:\n")
+            details.append(problems.joinToString("\n") { "• $it" })
+        }
+        vResumoDetails.text = details.toString()
     }
 
     // Capacidade de fábrica via PowerProfile (API interna; pode ser bloqueada)
