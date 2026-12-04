@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -94,6 +95,12 @@ class MainActivity : Activity() {
     private lateinit var vDevConn: TextView
     private lateinit var vDevOperator: TextView
 
+    // Wi-Fi
+    private lateinit var vWifiBand: TextView
+    private lateinit var vWifiChannel: TextView
+    private lateinit var vWifiSignal: TextView
+    private lateinit var vWifiSpeed: TextView
+
     // 0 = auto, 1 = valor em µA, 2 = valor em mA
     private var unitMode = 0
 
@@ -175,6 +182,12 @@ class MainActivity : Activity() {
         vDevAndroid = row(dispositivo, "Android")
         vDevConn = row(dispositivo, "Conexão")
         vDevOperator = row(dispositivo, "Operadora")
+
+        val wifi = card("Wi-Fi")
+        vWifiBand = row(wifi, "Banda")
+        vWifiChannel = row(wifi, "Canal")
+        vWifiSignal = row(wifi, "Sinal")
+        vWifiSpeed = row(wifi, "Velocidade do link")
 
         val nota = tv(
             "A corrente depende do hardware do aparelho; alguns não informam. " +
@@ -307,6 +320,7 @@ class MainActivity : Activity() {
         if (tickCount % 5 == 0) {
             updateMemoryAndStorage()
             updateDeviceAndNetwork()
+            updateWifiDetails()
         }
 
         val i: Intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
@@ -509,6 +523,70 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             vDevOperator.text = "não disponível"
         }
+    }
+
+    // ---------- Wi-Fi (banda, canal, sinal, velocidade) ----------
+
+    private fun updateWifiDetails() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val onWifi = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            if (!onWifi) {
+                vWifiBand.text = "Wi-Fi desconectado"
+                vWifiChannel.text = "—"
+                vWifiSignal.text = "—"
+                vWifiSpeed.text = "—"
+                return
+            }
+
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val info = wm.connectionInfo
+            @Suppress("DEPRECATION")
+            val freq = info.frequency
+
+            vWifiBand.text = frequencyToBand(freq)
+            val ch = frequencyToChannel(freq)
+            vWifiChannel.text = if (ch > 0) "$ch" else "não informado"
+
+            @Suppress("DEPRECATION")
+            val rssi = info.rssi
+            vWifiSignal.text = if (rssi != 0 && rssi > -127) {
+                "$rssi dBm (${rssiQuality(rssi)})"
+            } else "não informado"
+
+            @Suppress("DEPRECATION")
+            val linkSpeed = info.linkSpeed
+            vWifiSpeed.text = if (linkSpeed > 0) "$linkSpeed Mbps" else "não informada"
+        } catch (_: Exception) {
+            vWifiBand.text = "—"
+            vWifiChannel.text = "—"
+            vWifiSignal.text = "—"
+            vWifiSpeed.text = "—"
+        }
+    }
+
+    private fun frequencyToBand(freqMhz: Int): String = when {
+        freqMhz in 2400..2500 -> "2.4 GHz"
+        freqMhz in 4900..5900 -> "5 GHz"
+        freqMhz in 5925..7125 -> "6 GHz"
+        else -> "desconhecida"
+    }
+
+    private fun frequencyToChannel(freqMhz: Int): Int = when {
+        freqMhz == 2484 -> 14
+        freqMhz in 2412..2472 -> (freqMhz - 2412) / 5 + 1
+        freqMhz in 5170..5825 -> (freqMhz - 5000) / 5
+        freqMhz in 5925..7125 -> (freqMhz - 5950) / 5 + 1
+        else -> -1
+    }
+
+    private fun rssiQuality(rssi: Int): String = when {
+        rssi >= -50 -> "excelente"
+        rssi >= -60 -> "boa"
+        rssi >= -70 -> "razoável"
+        else -> "fraca"
     }
 
     // ---------- Alarme de carga ----------
